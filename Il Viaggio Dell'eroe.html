@@ -1,0 +1,1514 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>EROE LIBERA ARCHETIPI (Arcade Fantasy 12 Livelli)</title>
+  <style>
+    :root{ --bg:#090914; --ui:#eaf6ff; }
+    body{ margin:0; background:var(--bg); color:var(--ui); font-family: ui-monospace, Menlo, Consolas, monospace; }
+    .wrap{ display:flex; justify-content:center; padding:18px; }
+    canvas{
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      border:2px solid rgba(234,246,255,.18);
+      border-radius:12px;
+      box-shadow:0 18px 70px rgba(0,0,0,.6);
+    }
+    .hud{
+      max-width:980px; margin:10px auto 0; padding:0 18px;
+      display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:space-between;
+      opacity:.96;
+    }
+    .pill{
+      border:1px solid rgba(234,246,255,.18);
+      border-radius:999px; padding:8px 12px;
+      background:rgba(255,255,255,.03);
+      font-size:12px; letter-spacing:.08em; text-transform:uppercase;
+      white-space:nowrap;
+    }
+    .help{ opacity:.85; font-size:12px; }
+    kbd{
+      padding:2px 6px; border:1px solid rgba(234,246,255,.25); border-bottom-width:2px;
+      border-radius:6px; background:rgba(255,255,255,.04);
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <canvas id="c" width="320" height="180"></canvas>
+  </div>
+
+  <div class="hud">
+    <div class="pill" id="stats">…</div>
+    <div class="help">
+      Muovi <kbd>←</kbd><kbd>→</kbd> · Salta <kbd>Z</kbd>/<kbd>↑</kbd> · Colpi <kbd>X</kbd> · Cambia energia <kbd>C</kbd> · Musica <kbd>M</kbd> · Pausa <kbd>P</kbd> · Restart <kbd>R</kbd>
+    </div>
+  </div>
+
+<script src="music.js"></script>
+<script>
+
+(() => {
+    const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+
+  // ---------------------------
+  // Resolution (DPR-safe) — aumenta nitidezza senza cambiare gameplay
+  // LOGICAL = la “risoluzione di gioco” (collisioni, coordinate, layout)
+  // canvas.width/height = risoluzione reale in pixel (moltiplicata per devicePixelRatio)
+  // ---------------------------
+  const LOGICAL_W = 320;
+  const LOGICAL_H = 180;
+  let VIEW_SCALE = 4; // 3=960x540, 4=1280x720 (puoi cambiare senza rompere nulla)
+
+function applyResolution(){
+  const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+
+  // dimensione VISIBILE (CSS) — non cambia il gameplay
+  canvas.style.width  = (LOGICAL_W * VIEW_SCALE) + 'px';
+  canvas.style.height = (LOGICAL_H * VIEW_SCALE) + 'px';
+
+  // risoluzione INTERNA (backing store) — più alta = più nitida
+  canvas.width  = Math.floor(LOGICAL_W * VIEW_SCALE * dpr);
+  canvas.height = Math.floor(LOGICAL_H * VIEW_SCALE * dpr);
+
+  // disegni sempre in coordinate LOGICAL (0..320, 0..180)
+  ctx.setTransform(VIEW_SCALE * dpr, 0, 0, VIEW_SCALE * dpr, 0, 0);
+
+  // default: pixel look (puoi cambiare a true per immagini “pittoriche”)
+  ctx.imageSmoothingEnabled = false;
+}
+
+  applyResolution();
+  addEventListener('resize', applyResolution);
+
+  const W = LOGICAL_W, H = LOGICAL_H;
+// ---------------------------
+  // Utils
+  // ---------------------------
+  const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
+  const aabb = (a,b)=>a.x<(b.x+b.w)&&(a.x+a.w)>b.x&&a.y<(b.y+b.h)&&(a.y+a.h)>b.y;
+  function rect(x,y,w,h,c){ ctx.fillStyle=c; ctx.fillRect(x|0,y|0,w|0,h|0); }
+
+  // Hitbox più permissiva: collisione più piccola dello sprite
+  function hitbox(o){
+    // collisione più piccola dello sprite (meno incastri)
+    return { x: o.x + 4, y: o.y + 4, w: o.w - 8, h: o.h - 6 };
+  }
+
+  function isBlockedAt(x, y){
+    const test = { x, y, w: player.w, h: player.h, vx:0, vy:0, onGround:false };
+    for(const p of geo.platforms){
+      if (aabb(test, p)) return true;
+    }
+    return false;
+  }
+
+  function placePlayerSafely(){
+    // cerca una posizione davvero libera (anti-incastro) scansionando più X e qualche Y
+    const groundY = 160;
+    const startY = groundY - player.h; // appoggiato al terreno
+    const xs = [];
+    for(let x=8; x<=W-player.w-8; x+=4) xs.push(x);
+
+    // prova prima al suolo, poi leggermente più in alto (nel caso ci sia una piattaforma troppo bassa)
+    const ys = [startY, startY-8, startY-16, startY-24, startY-32];
+
+    for(const y of ys){
+      for(const x of xs){
+        const test = { x, y, w: player.w, h: player.h, vx:0, vy:0, onGround:false };
+        let blocked = false;
+        for(const p of geo.platforms){
+          if(aabb(test, p)){ blocked = true; break; }
+        }
+        if(!blocked){
+          player.x = x;
+          player.y = y;
+          player.vx = 0;
+          player.vy = 0;
+          player.onGround = true;
+          return;
+        }
+      }
+    }
+
+    // fallback estremo (centro in alto)
+    player.x = 64;
+    player.y = 120;
+    player.vx = 0;
+    player.vy = 0;
+    player.onGround = false;
+  }
+
+  // ---------------------------
+  // State
+  // ---------------------------
+  const state = {
+    paused:false,
+    introActive:true,
+    introText:[],
+    introAlpha:0,
+
+    screen:"title",    // title | chapter | play | inter | finale | gameover
+    levelIndex:0,
+    msg:"",
+    msgT:0,
+    msgMax:0,   // durata totale (serve per la dissolvenza)
+    freed:0,
+
+    // Chapters (3 parti)
+    chapter:{ active:false, id:1, pendingLevel:0 },
+  };
+
+
+  // ---------------------------
+  // Input
+  // ---------------------------
+  const keys = new Set();
+  addEventListener('keydown', (e)=>{
+    const k=e.key.toLowerCase();
+    if (['arrowleft','arrowright','arrowup','z','x','c','p','r','m'].includes(k)) e.preventDefault();
+    keys.add(k);
+
+    // se siamo nella schermata capitolo, qualsiasi tasto continua
+    if(state.screen === "chapter"){
+      continueFromChapter();
+      return;
+    }
+    if(state.introActive && state.screen==="play"){
+      state.introActive=false;
+    }
+    if (k==='p') state.paused = !state.paused;
+    if (k==='r') reset(true);
+    if (k==='m') toggleMusic();
+    if (k==='c') cycleWeapon();
+        if(k==="o"){ // O = overlay test
+      showArchetypeOverlay(state.levelIndex);
+    }
+  });
+  addEventListener('keyup', e=>keys.delete(e.key.toLowerCase()));
+
+  // ---------------------------
+  // Physics (più permissivo: un filo più reattivo in aria)
+  // ---------------------------
+  const GRAV=0.42, FRICTION_G=0.80, FRICTION_A=0.94, MAXVX=2.05, JUMP=6.6;
+
+  // ---------------------------
+  // Assets
+  // ---------------------------
+  const ASSET_PATH = "assets/";
+  const ASSETS = {
+hero:  ASSET_PATH+"eroe_sheet_partenza.png",     
+    orb:   ASSET_PATH+"proj_orb.png",
+    rune:  ASSET_PATH+"proj_rune.png",
+    beam:  ASSET_PATH+"proj_beam.png",
+    boss:  ASSET_PATH+"boss_shadow.png",
+    crystal: ASSET_PATH+"crystal.png",
+    heart: ASSET_PATH+"ui_heart.png",
+    mana:  ASSET_PATH+"ui_mana.png",
+    armor: ASSET_PATH+"ui_armor.png",
+    door:  ASSET_PATH+"door_open_HD.png",
+    spikes: ASSET_PATH+"spikes_thorns.png",
+    thornsAnim: ASSET_PATH+"thorns_anim.png",
+  };
+  
+
+  // ---------------------------
+  // Archetype Light Art (overlay)
+  // ---------------------------
+  const ARCH_PATH = "assets/archetipi/";
+  const archImages = {};
+  const ARCH_MAP = [
+    "luce_innocente.png",   // 0
+    "luce_orfano.png",      // 1
+    "luce_guerriero.png",   // 2
+    "luce_angelo.png",      // 3
+    "luce_amante.png",      // 4
+    "luce_cercatore.png",   // 5
+    "luce_creatore.png",    // 6
+    "luce_distruttore.png", // 7
+    "luce_mago.png",        // 8
+    "luce_sovrano.png",     // 9
+    "luce_saggio.png",      // 10
+    "luce_folle.png"        // 11
+  ];
+  function loadArchetypes(){
+    ARCH_MAP.forEach(name=>{
+      const im = new Image();
+      im.src = ARCH_PATH + name;
+      archImages[name] = im;
+    });
+  }
+
+  // ---------------------------
+  // Backgrounds (all levels)
+  // ---------------------------
+  const BG_PATH = "assets/backgrounds/";
+  const bgImages = {};
+  const BG_MAP = [
+    "bg_innocente.png",      // 0 INNOCENTE
+    "bg_orfano.png",         // 1 ORFANO
+    "bg_guerriero.png",      // 2 GUERRIERO
+    "bg_angelo.png",         // 3 ANGELO CUSTODE
+    "bg_amante.png",         // 4 AMANTE
+    "bg_cercatore.png",      // 5 CERCATORE
+    "bg_creatore.png",       // 6 CREATORE
+    "bg_distruttore.png",    // 7 DISTRUTTORE
+    "bg_mago.png",           // 8 MAGO
+    "bg_sovrano.png",        // 9 SOVRANO
+    "bg_saggio.png",         // 10 SAGGIO
+    "bg_folle.png"           // 11 FOLLE
+  ];
+  function loadBackgrounds(){
+    BG_MAP.forEach(name=>{
+      const im = new Image();
+      im.src = BG_PATH + name;
+      bgImages[name] = im;
+    });
+  }
+
+  const img = {};
+  function loadImage(name, src){
+    return new Promise((resolve)=>{
+      const i = new Image();
+      i.onload=()=>resolve({ok:true, img:i});
+      i.onerror=()=>resolve({ok:false, img:null});
+      i.src=src;
+    }).then(r=>{ img[name]=r.img; return r.ok; });
+  }
+  async function loadAssets(){
+    const results = await Promise.all(Object.entries(ASSETS).map(([n,src])=>loadImage(n,src)));
+    const loaded = results.filter(Boolean).length;
+    toast(`ASSET caricati: ${loaded}/${results.length} (fallback se manca qualcosa)`, 90);
+  }
+  function drawSprite(image, sx, sy, sw, sh, dx, dy, dw, dh, alpha=1){
+    if(!image) return false;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(image, sx,sy,sw,sh, dx|0,dy|0,dw|0,dh|0);
+    ctx.restore();
+    return true;
+  }
+
+  // ---------------------------
+  // Levels
+  // ---------------------------
+  const LEVELS = [
+    {id:1, archetype:"INNOCENTE", quote:"La PAURA svanisce con la FIDUCIA, gioca col Cristallo della GIOIA", palette:{sky:"#0b1530", fog:"rgba(255,255,255,.06)", accent:"#7fffd4"}, layout:"playroom"},
+    {id:2, archetype:"ORFANO", quote:"L'AUTONOMIA è il tuo obiettivo! Lascia andare il LAMENTO, sperimenta", palette:{sky:"#070912", fog:"rgba(180,220,255,.05)", accent:"#9bc5ff"}, layout:"subway"},
+    {id:3, archetype:"GUERRIERO", quote:"La FORZA non è violenza, è determinazione, coraggio, disciplina...", palette:{sky:"#12060a", fog:"rgba(255,190,190,.05)", accent:"#ff9f9f"}, layout:"battle"},
+    {id:4, archetype:"ANGELO CUSTODE", quote:"GENTILEZZA è la LUCE, il senso di colpa è l'ombra...", palette:{sky:"#091421", fog:"rgba(210,255,255,.06)", accent:"#7bdff6"}, layout:"bridges"},
+    {id:5, archetype:"AMANTE", quote:"AMARE è unità, confina l'ombra dell'identificazione e dipendenza, .", palette:{sky:"#140612", fog:"rgba(255,200,230,.06)", accent:"#ff77aa"}, layout:"garden"},
+    {id:6, archetype:"CERCATORE", quote:"TROVA la CURIOSITA', non avere fretta, si può anche sbagliare.", palette:{sky:"#0b1208", fog:"rgba(200,255,200,.05)", accent:"#a4ff7a"}, layout:"ruins"},
+    {id:7, archetype:"CREATORE", quote:"CREATIVITA' come potere Divino, nessuna scarsità o Giudizio..", palette:{sky:"#0a0a18", fog:"rgba(240,240,255,.06)", accent:"#b7a6ff"}, layout:"workshop"},
+    {id:8, archetype:"DISTRUTTORE", quote:"La CRISI non è la fine: è METAMORFOSI.", palette:{sky:"#020207", fog:"rgba(255,255,255,.03)", accent:"#7a7aff"}, layout:"crisis"},
+    {id:9, archetype:"MAGO", quote:"Trova la SPERANZA, Nulla è perduto, Tutto si trasforma è MAGIA !", palette:{sky:"#061028", fog:"rgba(150,220,255,.06)", accent:"#44ddff"}, layout:"temple"},
+    {id:10, archetype:"SOVRANO", quote:"Governare non è controllare: è guidare con giustizia.", palette:{sky:"#1a1205", fog:"rgba(255,230,180,.05)", accent:"#ffcc66"}, layout:"throne"},
+    {id:11, archetype:"SAGGIO", quote:"La saggezza non urla: illumina.", palette:{sky:"#06110f", fog:"rgba(210,255,240,.05)", accent:"#7affc8"}, layout:"library"},
+    {id:12, archetype:"FOLLE", quote:"CELEBRA ! E vai oltre il Viaggio con GIOIA", palette:{sky:"#140a24", fog:"rgba(255,220,255,.07)", accent:"#ff7bff"}, layout:"festival"},
+  ];
+
+// ---------------------------
+// Chapters (3 parti)
+// ---------------------------
+const CHAPTERS = {
+  1: "I PREPARATIVI DEL VIAGGIO",
+  2: "IL VIAGGIO",
+  3: "IL RITORNO DAL VIAGGIO",
+};
+
+  function makeLevelGeometry(layout){
+    const ground={x:0,y:160,w:320,h:20};
+    const P=[ground], S=[];
+    const addP=(x,y,w,h)=>P.push({x,y,w,h});
+    const addS=(x,y,w,h)=>S.push({x,y,w,h});
+
+    if(layout==="playroom"){ addP(30,128,70,10); addP(130,112,70,10); addP(232,96,60,10); addP(70,86,62,10); addP(190,140,50,10); addS(160,154,24,6); }
+    if(layout==="subway"){ addP(22,140,72,10); addP(120,120,70,10); addP(210,132,86,10); addP(64,96,54,10); addP(180,94,56,10); addS(150,154,18,6); addS(172,154,18,6); }
+    if(layout==="battle"){ addP(20,132,64,10); addP(102,116,56,10); addP(170,116,56,10); addP(242,132,58,10); addP(70,88,70,10); addP(180,88,70,10); addS(146,154,28,6); }
+    if(layout==="bridges"){ addP(10,132,64,10); addP(96,118,62,10); addP(158,104,62,10); addP(226,118,84,10); addP(60,88,56,10); addP(204,88,56,10); addS(152,154,16,6); addS(172,154,16,6); }
+    if(layout==="garden"){ addP(24,132,48,10); addP(96,116,56,10); addP(160,116,56,10); addP(226,132,70,10); addP(56,90,64,10); addP(200,90,64,10); addS(156,154,26,6); }
+    if(layout==="ruins"){ addP(18,126,72,10); addP(104,124,58,10); addP(168,108,58,10); addP(232,124,76,10); addP(56,92,54,10); addP(210,92,54,10); addS(130,154,18,6); addS(172,154,18,6); }
+    if(layout==="workshop"){ addP(26,132,64,10); addP(104,118,56,10); addP(170,118,56,10); addP(238,132,56,10); addP(70,94,62,10); addP(188,94,62,10); addS(150,154,20,6); addS(174,154,20,6); }
+    if(layout==="crisis"){ addP(12,146,80,10); addP(112,122,62,10); addP(182,98,62,10); addP(250,122,58,10); addP(56,86,56,10); addS(150,154,36,6); }
+    if(layout==="temple"){ addP(18,132,50,10); addP(92,112,62,10); addP(166,92,62,10); addP(238,112,64,10); addP(60,78,54,10); addP(206,78,54,10); addS(156,154,26,6); }
+    if(layout==="throne"){ addP(18,132,60,10); addP(98,116,56,10); addP(166,116,56,10); addP(232,132,70,10); addP(130,86,60,10); addS(152,154,18,6); addS(172,154,18,6); }
+    if(layout==="library"){ addP(16,140,60,10); addP(110,124,64,10); addP(184,108,64,10); addP(258,124,46,10); addP(54,92,56,10); addP(210,92,56,10); addS(152,154,24,6); }
+    if(layout==="festival"){ addP(18,132,66,10); addP(92,116,56,10); addP(156,100,56,10); addP(220,116,82,10); addP(50,86,54,10); addP(214,86,54,10); addS(150,154,20,6); addS(176,154,20,6); }
+
+    return {platforms:P, spikes:S};
+  }
+
+  
+  // ---------------------------
+  // Gap sanitizer (anti-incastro)
+  // Ensures minimum horizontal clearance between nearby platform edges.
+  // ---------------------------
+  const MIN_GAP = 24; // px
+  const MIN_W = 12;   // minimum platform width to keep
+
+  function sanitizePlatformGaps(platforms){
+    // Work on a copy of list references (mutates platform objects in-place)
+    // Skip the ground (usually widest at bottom)
+    for (let pass = 0; pass < 4; pass++){
+      for (let i = 0; i < platforms.length; i++){
+        const A = platforms[i];
+        if (!A) continue;
+        for (let j = i + 1; j < platforms.length; j++){
+          const B = platforms[j];
+          if (!B) continue;
+
+          // vertical overlap check (if they overlap in y-range they can form a corridor)
+          const top = Math.max(A.y, B.y);
+          const bot = Math.min(A.y + A.h, B.y + B.h);
+          const vOverlap = bot - top;
+          if (vOverlap < 6) continue;
+
+          // ensure A is left of B for gap calc
+          let L = A, R = B;
+          if (A.x > B.x){ L = B; R = A; }
+
+          const gap = (R.x) - (L.x + L.w);
+          if (gap >= MIN_GAP || gap <= -2) continue; // already ok or overlapping
+
+          const need = (MIN_GAP - gap);
+
+          // Try 1: shrink left platform width
+          const newW = L.w - need;
+          if (newW >= MIN_W){
+            L.w = newW;
+            continue;
+          }
+
+          // Try 2: push right platform to the right (if within bounds)
+          const push = need - (L.w - MIN_W);
+          L.w = Math.max(MIN_W, L.w - (need - push));
+          R.x += push;
+
+          // Keep in bounds (0..320)
+          if (R.x + R.w > 320) {
+            const over = (R.x + R.w) - 320;
+            R.x -= over;
+          }
+          if (R.x < 0) R.x = 0;
+        }
+      }
+    }
+  }
+
+  function makeSpawns(levelId){
+    const n = clamp(2 + Math.floor((levelId-1)/2), 2, 6);
+    const enemies=[];
+    for(let i=0;i<n;i++){
+      enemies.push({
+        x: 80 + i*35,
+        y: 148,
+        w: 10, h: 12,
+        vx: (i%2 ? -0.6 : 0.6) * (1 + levelId*0.03),
+        vy: 0,
+        hp: 1 + (levelId>=7?1:0),
+      });
+    }
+
+    const bossHP = 10 + levelId*3;
+    const boss = {
+      name: `OMBRA ${LEVELS[levelId-1].archetype}`,
+      x: 250,
+      y: 210,
+      yTarget: 112,
+      w: 28, h: 32,
+      vx: -0.75,
+      hp: bossHP, hpMax: bossHP,
+      cooldown: 90,
+      phase: 0,
+      entering: true,
+      dying: false,
+      alpha: 1,
+    };
+
+    const powerups = [
+      {kind:"heart", x:36,  y:120, w:8, h:8, taken:false},
+      {kind:"mana",  x:154, y:96,  w:8, h:8, taken:false},
+      {kind:"armor", x:244, y:88,  w:8, h:8, taken:false},
+    ];
+
+    const crystal = {x: 10, y: 116, w: 10, h: 16, freed:false};
+    return {enemies, boss, powerups, crystal};
+  }
+
+function startChapter(chapterId, pendingLevelIdx){
+  state.chapter.active = true;
+  state.chapter.id = chapterId;
+  state.chapter.pendingLevel = pendingLevelIdx;
+  state.screen = "chapter";
+  toast("", 1); // pulisce eventuali messaggi
+}
+
+function continueFromChapter(){
+  state.chapter.active = false;
+  state.screen = "play";
+  loadLevel(state.chapter.pendingLevel);
+}
+
+  const player = {
+    name:"EROE",
+    x:18, y:140,
+    // sprite 24x24 -> scala a schermo
+    w: 18, h: 24,          // <- PERMISSIVO (meno incastri)
+    vx:0, vy:0,
+    face:1,
+    onGround:false,
+    iFrames:0,
+    hp:6, hpMax:6,
+    mana:8, manaMax:8,
+    armor:0,
+    shootCd:0,
+    weapon:0, // 0 orb, 1 reiki, 2 beam
+
+    // salto permissivo
+    coyote: 0,
+    jumpBuf: 0,
+    prevJump: false,
+  };
+
+  let geo=null;
+  let enemies=[], boss=null;
+  let projectiles=[];
+  let powerups=[];
+  let crystal=null;
+  let gate=null;
+  let particles=[];
+
+  function toast(t, frames=90){ state.msg=t; state.msgT=frames; state.msgMax = frames; }
+
+  // ---------------------------
+  // Archetype overlay (fade-in/hold/fade-out)
+  // ---------------------------
+  const archOverlay = { active:false, t:0, dur:0, title:"", levelIndex:0 };
+
+  function showArchetypeOverlay(levelIdx){
+    archOverlay.active = true;
+    archOverlay.dur = 480; // ~8s @60fps
+    archOverlay.t = archOverlay.dur;
+    archOverlay.levelIndex = levelIdx;
+    archOverlay.title = LEVELS[levelIdx].archetype;
+  }
+
+  function archAlpha(){
+    if(!archOverlay.active) return 0;
+    const t = archOverlay.t, d = archOverlay.dur;
+    const fade = Math.max(30, Math.floor(d * 0.15));
+    let a = 1;
+    if (t > d - fade) a = (d - t) / fade; // fade-in
+    else if (t < fade) a = tick / fade;      // fade-out
+    return clamp(a, 0, 1);
+  }
+
+  function drawArchetypeOverlay(){
+    if(!archOverlay.active) return;
+    const a = archAlpha();
+    if(a <= 0) return;
+
+    const name = ARCH_MAP[archOverlay.levelIndex];
+    const im = name ? archImages[name] : null;
+    const ok = im && im.complete && im.naturalWidth > 0;
+
+    ctx.save();
+    ctx.globalAlpha = a;
+
+    // veil
+    ctx.fillStyle = "rgba(0,0,0,0.60)";
+    ctx.fillRect(0,0,W,H);
+
+    // default sizes (usate anche nel fallback)
+    let iw = 160, ih = 160;
+    let px = (W - iw)/2;
+    let py = (H - ih)/2 - 12;
+
+    if(ok){
+      const maxH = 160;
+      const aspect = im.naturalWidth / im.naturalHeight;
+
+      ih = maxH;
+      iw = ih * aspect;
+
+      // se troppo largo, limita per sicurezza
+      if(iw > 200){
+        iw = 200;
+        ih = iw / aspect;
+      }
+
+      px = (W - iw) / 2;
+      py = (H - ih) / 2 - 12;
+
+      // immagini “pittoriche”: smoothing ON
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(im, px, py, iw, ih);
+      ctx.imageSmoothingEnabled = false;
+    } else {
+      // fallback: sigillo luminoso
+      ctx.fillStyle = LEVELS[archOverlay.levelIndex].palette.accent + "cc";
+      ctx.beginPath();
+      ctx.arc(W/2, H/2-10, 38, 0, Math.PI*2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,0.18)";
+      ctx.beginPath();
+      ctx.arc(W/2, H/2-10, 50, 0, Math.PI*2);
+      ctx.fill();
+    }
+
+    // title text
+    ctx.textAlign = "center";
+    ctx.fillStyle = "rgba(255,245,225,0.96)";
+    ctx.font = "12px ui-monospace, Menlo, Consolas, monospace";
+    ctx.fillText("ARCHETIPO LUCE LIBERATO", W/2, py + ih + 22);
+    ctx.font = "14px ui-monospace, Menlo, Consolas, monospace";
+    ctx.fillText(archOverlay.title, W/2, py + ih + 44);
+
+    ctx.restore();
+  }
+
+
+
+  // ---------------------------
+  // Ritual message (one-time) + fade overlay
+  // ---------------------------
+  const ritual = { active:false, t:0, dur:0, text:"" };
+  const RITUAL_KEY = "EROE_RITUAL_SHOWN_V1";
+
+  function ritualAlreadyShown(){
+    try { return localStorage.getItem(RITUAL_KEY) === "1"; } catch(e){ return false; }
+  }
+
+  function triggerRitual(text, frames=300){
+    ritual.active = true;
+    ritual.t = frames;
+    ritual.dur = frames;
+    ritual.text = text;
+    try { localStorage.setItem(RITUAL_KEY, "1"); } catch(e){}
+  }
+
+  function ritualAlpha(){
+    if(!ritual.active) return 0;
+    const t = ritual.t, d = ritual.dur;
+    const fade = Math.max(30, Math.floor(d * 0.20)); // 20% fade in/out
+    let a = 1;
+    if (t > d - fade) a = (d - t) / fade; // fade-in
+    else if (t < fade) a = tick / fade;      // fade-out
+    return clamp(a, 0, 1);
+  }
+
+  function drawRitual(){
+    if(!ritual.active) return;
+    const a = ritualAlpha();
+    if(a <= 0) return;
+
+    ctx.save();
+    ctx.globalAlpha = a;
+
+    // full-screen veil
+    ctx.fillStyle = "rgba(0,0,0,0.55)";
+    ctx.fillRect(0,0,W,H);
+
+    // panel
+    const bw = 300, bh = 96;
+    const x = (W - bw)/2;
+    const y = (H * 0.34)|0;
+
+    ctx.fillStyle = "rgba(16,22,28,0.78)";
+    ctx.fillRect(x, y, bw, bh);
+
+    ctx.strokeStyle = "rgba(255,235,200,0.80)";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x+1, y+1, bw-2, bh-2);
+
+    // text
+    ctx.textAlign = "center";
+    ctx.fillStyle = "rgba(255,245,225,0.96)";
+    ctx.font = "12px ui-monospace, Menlo, Consolas, monospace";
+
+    const lines = ritual.text.split("\n");
+    const lh = 16;
+    const ty = y + 28;
+    for(let i=0;i<lines.length;i++){
+      ctx.fillText(lines[i], W/2, ty + i*lh);
+    }
+
+    ctx.restore();
+  }
+
+  function updateHUD(){
+    const lvl=LEVELS[state.levelIndex];
+    const wName = ["CONDIVISIONI","SEDIE","REIKI"][player.weapon];
+    document.getElementById('stats').textContent =
+      `${player.name} · CUORI ${player.hp}/${player.hpMax} · COLPI ${player.mana}/${player.manaMax} · ARMATURA ${player.armor} · ENERGIA ${wName} · LIBERATI ${state.freed}/12 · LV ${lvl.id}: ${lvl.archetype}` +
+      (musicOn ? " · ♪" : "");
+  }
+  function cycleWeapon(){
+    player.weapon = (player.weapon + 1) % 3;
+    toast(["CONDIVISIONI","SEDIE","REIKI"][player.weapon], 60);
+    updateHUD();
+  }
+
+  function reset(hard=false){
+    state.paused=false;
+    state.screen="title";
+    state.levelIndex=0;
+    state.freed=0;
+
+    if(hard){
+      player.hpMax=6; player.hp=6;
+      player.manaMax=8; player.mana=8;
+      player.armor=0;
+      player.weapon=0;
+      musicOn=false; stopMusic();
+    }
+
+    loadLevel(0);
+    toast("Premi X o Z per iniziare · C cambia energia · M musica", 220);
+    updateHUD();
+  }
+
+  function loadLevel(idx){
+    state.levelIndex=idx;
+    const lvl=LEVELS[idx];
+    geo=makeLevelGeometry(lvl.layout);
+    sanitizePlatformGaps(geo.platforms);
+
+    const sp=makeSpawns(lvl.id);
+    enemies=sp.enemies;
+    boss=sp.boss;
+    powerups=sp.powerups;
+    crystal=sp.crystal;
+
+    gate=null;
+    particles=[];
+    projectiles=[];
+
+    player.face = 1;
+    placePlayerSafely();
+    player.iFrames=40;
+    player.shootCd=0;
+
+    player.coyote=0;
+    player.jumpBuf=0;
+    player.prevJump=false;
+
+    // Intro multiline + tap to continue
+    state.introActive = true;
+    state.introAlpha = 0;
+    state.introText = [
+      lvl.archetype,
+      "",
+      ...lvl.quote.split(" ").reduce((a,w)=>{
+        if(!a.length || (a[a.length-1]+ " " + w).length>38) a.push(w);
+        else a[a.length-1]+=" "+w;
+        return a;
+      },[])
+    ];
+
+    updateHUD();
+    if(musicOn) startMusic();
+  }
+
+  function nextLevel(){
+    const idx = state.levelIndex + 1;
+
+    // fine gioco
+    if(idx >= LEVELS.length){
+      state.screen = "finale";
+      toast("Hai terminato Viaggio dell'eroe, liberato gli archetipi luce. L’eroe non è un personaggio fantasy, L'EROE SEI TU.", 9999);
+      return;
+    }
+
+    // Capitoli: mostra subito la schermata-capitolo (evita blocco su 'inter')
+    if(idx === 4){
+      startChapter(2, idx); // prima dell'AMANTE
+      return;
+    }
+    if(idx === 8){
+      startChapter(3, idx); // prima del MAGO
+      return;
+    }
+
+    // transizione standard
+    state.screen = "inter";
+    toast("PASSAGGIO…", 60);
+
+    setTimeout(()=>{
+      if(state.screen!=="inter") return;
+      state.screen="play";
+      loadLevel(idx);
+    }, 900);
+  }
+
+
+
+
+  // ---------------------------
+  // Movement + Collisions
+  // ---------------------------
+  function moveAndCollide(obj, dt){
+    // X
+    obj.x += obj.vx * dt;
+    for(const p of geo.platforms){
+      if(aabb(obj,p)){
+        if(obj.vx>0) obj.x = p.x - obj.w;
+        else if(obj.vx<0) obj.x = p.x + p.w;
+        obj.vx = 0;
+      }
+    }
+    obj.x = clamp(obj.x, 0, W-obj.w);
+
+    // Y
+    obj.y += obj.vy * dt;
+    obj.onGround = false;
+    for(const p of geo.platforms){
+      if(aabb(obj,p)){
+        if(obj.vy>0){
+          obj.y = p.y - obj.h;
+          obj.vy = 0;
+          obj.onGround = true;
+        } else if(obj.vy<0){
+          obj.y = p.y + p.h;
+          obj.vy = 0;
+        }
+      }
+    }
+  }
+
+  function damagePlayer(amount){
+    if(player.iFrames>0) return;
+
+    const reduced = Math.max(1, amount - Math.floor(player.armor/2));
+    player.hp -= reduced;
+    player.iFrames = 75;
+
+    // Knockback permissivo: ti stacca dagli angoli/spike
+    player.vx = -player.face * 1.4;
+    player.vy = -2.8;
+    player.onGround = false;
+
+    sfx("hit");
+    toast("COLPITO!", 45);
+
+    if(player.hp<=0){
+      player.hp=0;
+      state.screen="gameover";
+      state.paused=true;
+      toast("GAME OVER · Premi R", 9999);
+    }
+    updateHUD();
+  }
+
+  function spawnVanish(x,y,color){
+    for(let i=0;i<18;i++){
+      particles.push({
+        x, y,
+        vx:(Math.random()*2-1)*1.2,
+        vy:(Math.random()*2-1)*1.2,
+        life: 40 + Math.random()*20,
+        c: color
+      });
+    }
+  }
+
+  // ---------------------------
+  // Combat
+  // ---------------------------
+  function shoot(){
+    if(player.shootCd>0) return;
+    if(player.mana<=0){
+      toast("COLPI FINITI!", 35);
+      return;
+    }
+    player.mana--;
+    player.shootCd = 10;
+    sfx("shoot");
+
+    const base = {
+      from:"p",
+      x: player.face>0 ? player.x+player.w : player.x-12,
+      y: player.y + 10,
+      life: 80
+    };
+
+    if(player.weapon===0){
+      projectiles.push({...base, kind:"orb",  w:10, h:10, vx: player.face*2.6, dmg:2});
+    } else if(player.weapon===1){
+      projectiles.push({...base, kind:"rune", w:12, h:8,  vx: player.face*3.1, dmg:3});
+    } else {
+      projectiles.push({...base, kind:"beam", w:16, h:6,  vx: player.face*3.6, dmg:2});
+    }
+    updateHUD();
+  }
+
+  // ---------------------------
+  // Hero render (24x24, 2 righe)
+  // Riga 0: movimento (0–7)
+  // Riga 1: Colpi/stati (0–7)
+  // ---------------------------
+  
+  // ---------------------------
+  // Hero render (HD sheet: 6 colonne x 2 righe)
+  // Riga 0: idle/corsa/salto
+  // Riga 1: magia (giallo/blu/raggio)
+  // ---------------------------
+  function drawHero(tm){
+    const blink = player.iFrames>0 && (((tm/5)|0)%2===0);
+    if(blink) return;
+
+    if(img.hero && img.hero.complete && img.hero.naturalWidth>0){
+      const frameW = 180;
+      const frameH = 240;
+      const gapX = 1;   // 1px tra i frame in orizzontale
+      const gapY = 0;
+      const frames = 6;
+
+      const moving  = Math.abs(player.vx) > 0.2;
+      const inAir   = !player.onGround;
+      const casting = keys.has('x');
+
+      let row = 0;
+      let f = 0;
+
+      if(casting){
+        row = 1;
+        const anim = (tm/10)|0;
+        if(player.weapon===0) f = 0 + (anim % 2);        // giallo: 0-1
+        else if(player.weapon===1) f = 2 + (anim % 2);   // blu: 2-3
+        else f = 4 + (anim % 2);                         // raggio: 4-5
+      } else if(inAir){
+        row = 0;
+        f = 4; // salto
+      } else if(moving){
+        row = 0;
+        f = 1 + (((tm/8)|0) % 3); // corsa 1-3
+      } else {
+        row = 0;
+        f = 0; // idle
+      }
+
+      // allineamento piedi (se serve, prova 4 o 5)
+      const yOff = (row===0 ? 3 : 0);
+
+      f = clamp(f, 0, frames-1);
+      const sx = f * (frameW + gapX);
+      const sy = row * (frameH + gapY);
+
+      ctx.save();
+      // HD ridotta: smoothing ON solo qui
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+
+      ctx.translate((player.x + player.w/2)|0, ((player.y + player.h/2) + yOff)|0);
+      ctx.scale(player.face<0 ? -1 : 1, 1);
+      ctx.translate(-(player.w/2), -(player.h/2));
+
+      ctx.drawImage(img.hero, sx, sy, frameW, frameH, 0, 0, player.w, player.h);
+
+      ctx.restore();
+      return;
+    }
+
+    // fallback (se manca l’immagine)
+    rect(player.x, player.y, player.w, player.h, "rgba(255,255,255,.18)");
+  }
+
+
+// ---------------------------
+  // Game loop
+  // ---------------------------
+  let last = performance.now();
+  let tick=0;
+
+  function update(dt){
+    tick += dt;
+    if(state.msgT>0) state.msgT--;
+
+    // Archetype overlay timer (FIX)
+    if(typeof archOverlay !== 'undefined' && archOverlay.active){
+      archOverlay.t -= 1;
+      if(archOverlay.t <= 0) archOverlay.active = false;
+    }
+    // Avvia apertura porta SOLO dopo la fine dell'overlay archetipo
+    if(gate && crystal && crystal.freed && !archOverlay.active && !gate.open && !gate.opening){
+      gate.opening = true;
+      gate.open = false;
+      gate.frame = 0;
+      gate.anim = 0;
+      gate.glow = 24; // bagliore iniziale
+    }
+
+    // Ritual trigger (one-time): start of second half (dal livello 7 in poi)
+    if(!ritual.active && state.levelIndex >= 6 && !ritualAlreadyShown()){
+      triggerRitual("Ciò che cercavi fuori ora si risveglia dentro.\nNon combatti più per sopravvivere:\ncammini per incarnare chi sei.", 320);
+    }
+    if(ritual.active){
+      ritual.t -= dt;
+      if(ritual.t <= 0) ritual.active = false;
+    }
+
+
+    if(state.introActive && state.screen==="play"){ return; }
+
+if(state.screen==="title"){
+  if(keys.has('x')||keys.has('z')||keys.has('arrowup')){
+    // 🎵 musica parte SOLO quando avvii davvero il gioco
+    startMusicFromGameStart();
+
+    // Capitolo 1 -> poi livello 0 (INNOCENTE)
+    startChapter(1, 0);
+  }
+  return;
+} 
+    if(state.screen==="inter"||state.screen==="finale"||state.screen==="gameover") return;
+
+    if(player.iFrames>0) player.iFrames--;
+    if(player.shootCd>0) player.shootCd--;
+
+    // Salto permissivo: coyote + buffer (circa 7 frame)
+    player.coyote = player.onGround ? 7 : Math.max(0, player.coyote - 1);
+    player.jumpBuf = Math.max(0, player.jumpBuf - 1);
+
+    const left=keys.has('arrowleft'), right=keys.has('arrowright');
+    const jump=keys.has('arrowup')||keys.has('z');
+    const cast=keys.has('x');
+
+    if(left){ player.vx -= 0.35*dt; player.face=-1; }
+    if(right){ player.vx += 0.35*dt; player.face= 1; }
+    player.vx = clamp(player.vx, -MAXVX, MAXVX);
+    player.vx *= player.onGround ? FRICTION_G : FRICTION_A;
+
+    // jump pressed edge
+    const jumpPressed = jump && !player.prevJump;
+    player.prevJump = jump;
+    if(jumpPressed) player.jumpBuf = 7;
+
+    if(player.jumpBuf > 0 && (player.onGround || player.coyote > 0)){
+      player.vy = -JUMP;
+      player.onGround = false;
+      player.coyote = 0;
+      player.jumpBuf = 0;
+    }
+
+    player.vy += GRAV*dt;
+    player.vy = clamp(player.vy, -9, 9);
+
+    if(cast) shoot();
+
+    moveAndCollide(player, dt);
+
+    const hb = hitbox(player);
+
+    // hazards: usa hitbox permissiva
+    for(const s of geo.spikes){
+      if(aabb(hb,s)) damagePlayer(2);
+    }
+    if(player.y>168) damagePlayer(3);
+
+    // pickups (hitbox permissiva)
+    for(const pu of powerups){
+      if(pu.taken) continue;
+      if(aabb(hb,pu)){
+        pu.taken=true;
+        if(pu.kind==="heart"){ player.hp = Math.min(player.hpMax, player.hp+2); toast("CUORE +",40); }
+        if(pu.kind==="mana"){ player.mana = Math.min(player.manaMax, player.mana+3); toast("ENERGIA +",40); }
+        if(pu.kind==="armor"){ player.armor = Math.min(9, player.armor+1); toast("ARMATURA +",40); }
+        sfx("pickup");
+        updateHUD();
+      }
+    }
+
+    // enemies
+    for(const e of enemies){
+      if(e.hp<=0) continue;
+      e.vy += GRAV*dt;
+      e.vy = clamp(e.vy,-9,9);
+      e.x += e.vx*dt;
+      e.y += e.vy*dt;
+
+      for(const p of geo.platforms){
+        if(aabb(e,p)){
+          if(e.vx>0) e.x=p.x-e.w;
+          else e.x=p.x+p.w;
+          e.vx *= -1;
+        }
+      }
+      for(const p of geo.platforms){
+        if(aabb(e,p)){
+          if(e.vy>0){ e.y=p.y-e.h; e.vy=0; }
+          else if(e.vy<0){ e.y=p.y+p.h; e.vy=0; }
+        }
+      }
+      if(e.x<=0||e.x>=W-e.w) e.vx*=-1;
+
+      // collisione player vs enemy con hitbox
+      if(aabb(hb,e)) damagePlayer(1 + (LEVELS[state.levelIndex].id>=8?1:0));
+    }
+
+    // boss
+    if(boss && boss.hp>0){
+      if(boss.entering){
+        boss.y += (boss.yTarget - boss.y) * 0.06;
+        if(Math.abs(boss.y - boss.yTarget) < 1.2){
+          boss.entering=false;
+          boss.y=boss.yTarget;
+        }
+      } else {
+        boss.x += boss.vx*dt;
+        if(boss.x<120) boss.vx=Math.abs(boss.vx);
+        if(boss.x>290) boss.vx=-Math.abs(boss.vx);
+
+        const pct=boss.hp/boss.hpMax;
+        boss.phase = pct < .35 ? 2 : (pct < .7 ? 1 : 0);
+
+        boss.cooldown -= dt;
+        if(boss.cooldown<=0){
+          boss.cooldown = boss.phase===2 ? 380 : (boss.phase===1 ? 520 : 700);
+          const bolts = boss.phase===2 ? 3 : (boss.phase===1 ? 2 : 1);
+          for(let i=0;i<bolts;i++){
+            const dir = player.x < boss.x ? -1 : 1;
+            projectiles.push({
+              from:"b",
+              kind:"shadow",
+              x: boss.x + (dir>0 ? boss.w : -6),
+              y: boss.y + 12 + i*2,
+              w:6,h:3,
+              vx: dir*(2.0 + boss.phase*0.35),
+              life: 90,
+              dmg: 1 + boss.phase
+            });
+          }
+          sfx("boss");
+        }
+
+        if(aabb(hb,boss)) damagePlayer(2);
+      }
+    } else if (boss && boss.dying){
+      boss.alpha -= 0.03;
+      if(boss.alpha<=0) boss.dying=false;
+    }
+
+    // projectiles
+    for(const pr of projectiles){
+      pr.x += pr.vx*dt;
+      pr.life -= dt;
+    }
+    projectiles = projectiles.filter(pr=>pr.life>0 && pr.x>-40 && pr.x<W+40);
+
+    // hits
+    for(const pr of projectiles){
+      if(pr.from==="p"){
+        for(const e of enemies){
+          if(e.hp>0 && aabb(pr,e)){
+            e.hp -= pr.dmg;
+            pr.life=0;
+            sfx("hit");
+          }
+        }
+        if(boss && boss.hp>0 && aabb(pr,boss)){
+          boss.hp -= pr.dmg;
+          pr.life=0;
+          sfx("hit");
+          toast("OMBRA INDEBOLITA!", 25);
+
+          if(boss.hp<=0){
+            boss.hp=0;
+            boss.dying=true;
+            boss.alpha=1;
+            spawnVanish(boss.x+boss.w/2, boss.y+boss.h/2, LEVELS[state.levelIndex].palette.accent);
+            toast(`LIBERATO: ${LEVELS[state.levelIndex].archetype}`, 360);
+            gate={x:294,y:86,w:16,h:32, frame:0, opening:false, open:false, anim:0}; // moved up: avoid overlap with low platform in CERCATORE (ruins)
+          }
+        }
+      } else {
+        if(aabb(hb,pr)){
+          pr.life=0;
+          damagePlayer(pr.dmg);
+        }
+      }
+    }
+    projectiles = projectiles.filter(pr=>pr.life>0);
+
+    // crystal (after boss)
+    if(gate && crystal && !crystal.freed){
+      if(aabb(hb,crystal)){
+        crystal.freed=true;
+        state.freed++;
+        toast(`ARCHETIPO LUCE LIBERATO! (${state.freed}/12)`, 300);
+        player.mana = Math.min(player.manaMax, player.mana + 2);
+        showArchetypeOverlay(state.levelIndex);
+
+        updateHUD();
+      }
+    }
+
+
+    // gate animation (4 frame door sprite)
+    if(gate){
+      if(gate.glow>0) gate.glow--;
+      if(gate.opening && !gate.open){
+        gate.anim = (gate.anim||0) + dt;
+        // ogni ~3 frame di gioco (~50ms*3) avanza
+        if(gate.anim >= 2.5){
+          gate.anim = 0;
+          gate.frame = Math.min(3, (gate.frame||0) + 1);
+          if(gate.frame >= 3){
+            gate.open = true;
+            gate.opening = false;
+          }
+        }
+      }
+      // fallback: se non c'è sprite, considerala aperta quando il cristallo è liberato
+      if(crystal && crystal.freed && !img.door){
+        gate.open = true;
+      }
+    }
+
+    // gate -> next level
+    if(gate && crystal && crystal.freed && gate.open && aabb(hb,gate)){
+      toast("PASSAGGIO COMPLETATO!", 110);
+      nextLevel();
+    }
+
+    // particles
+    for(const p of particles){
+      p.x += p.vx*dt;
+      p.y += p.vy*dt;
+      p.life -= dt;
+    }
+    particles = particles.filter(p=>p.life>0);
+
+    // mana trickle (gentile)
+    if(((tick|0) % 90)===0 && player.mana < player.manaMax){
+      player.mana++;
+      updateHUD();
+    }
+  }
+
+  function render(){
+    const lvl=LEVELS[state.levelIndex];
+    ctx.globalAlpha = 1;
+
+    // background
+ctx.globalAlpha = 1;
+const bgName = BG_MAP[state.levelIndex];
+const bgImg = bgName ? bgImages[bgName] : null;
+if (bgImg && bgImg.complete) {
+  ctx.drawImage(bgImg, 0, 0, W, H);
+  // contrast veil
+  rect(0, 0, W, H, "rgba(0,0,0,.30)");
+} else {
+  ctx.fillStyle = "#05070f";
+  ctx.fillRect(0, 0, W, H);
+}
+
+    // se manca il background, usa il cielo della palette
+    if(!(bgImg && bgImg.complete)){
+      ctx.fillStyle=lvl.palette.sky;
+      ctx.fillRect(0,0,W,H);
+    }
+
+    for(let i=0;i<46;i++){
+      const x=(i*29 + (tick*0.12))%W;
+      const y=(i*17 + (tick*0.05))%92;
+      rect(x,y,1,1,"rgba(255,255,255,.10)");
+    }
+    rect(0,105,W,75,lvl.palette.fog);
+
+    // platforms
+    for(const p of geo.platforms){
+      rect(p.x,p.y,p.w,p.h,"rgba(255,255,255,.16)");
+      rect(p.x,p.y,p.w,1,"rgba(255,255,255,.28)");
+    }
+    // spikes (rovi animati)
+    const thAnimReady = (img.thornsAnim && img.thornsAnim.complete && img.thornsAnim.naturalWidth>0);
+    const thStaticReady = (img.spikes && img.spikes.complete && img.spikes.naturalWidth>0);
+    const thImg = thAnimReady ? img.thornsAnim : (thStaticReady ? img.spikes : null);
+
+    // anim: 4 frame orizzontali (thorns_anim.png). Se manca, usa spikes_thorns.png statico.
+    const hasAnim = thImg === img.thornsAnim;
+    const frames = 4;
+
+// pulsazione lenta, fluida (tipo respiro)
+const pulse = (Math.sin(tick * 0.035) + 1) * 0.5; // 0 → 1 molto lento
+const f = hasAnim ? Math.floor(pulse * (frames - 1)) : 0;
+    for(const s of geo.spikes){
+      if(thImg){
+        if(hasAnim){
+          const fw = thImg.width / frames;
+          const fh = thImg.height;
+          ctx.drawImage(thImg, f*fw, 0, fw, fh, s.x|0, (s.y-14)|0, s.w|0, (s.h+14)|0);
+        } else {
+          ctx.drawImage(thImg, s.x|0, (s.y-10)|0, s.w|0, (s.h+10)|0);
+        }
+      } else {
+        // fallback se l’immagine non è pronta
+        rect(s.x, s.y, s.w, s.h, "rgba(255,120,120,.28)");
+      }
+    }
+
+    // crystal only after boss (immagine se presente)
+    if(crystal && !crystal.freed && gate){
+      const use = img.crystal && drawSprite(
+        img.crystal, 0,0, img.crystal.width, img.crystal.height,
+        crystal.x-4, crystal.y-6, crystal.w+8, crystal.h+12, 1
+      );
+      if(!use){
+        // fallback: rettangolo
+        rect(crystal.x,crystal.y,crystal.w,crystal.h,lvl.palette.accent+"88");
+        rect(crystal.x+2,crystal.y+3,crystal.w-4,crystal.h-6,"rgba(255,255,255,.20)");
+      } else {
+        // bagliore leggero
+        rect(crystal.x-10, crystal.y-12, crystal.w+20, crystal.h+24, lvl.palette.accent+"18");
+      }
+    }
+
+    // powerups
+    for(const pu of powerups){
+      if(pu.taken) continue;
+      const drawIcon = (name)=> img[name] && drawSprite(img[name],0,0,img[name].width,img[name].height, pu.x, pu.y, pu.w, pu.h, 1);
+      if(pu.kind==="heart"){ if(!drawIcon("heart")) rect(pu.x,pu.y,pu.w,pu.h,"rgba(255,110,160,.80)"); }
+      if(pu.kind==="mana"){ if(!drawIcon("mana")) rect(pu.x,pu.y,pu.w,pu.h,"rgba(110,220,255,.85)"); }
+      if(pu.kind==="armor"){ if(!drawIcon("armor")) rect(pu.x,pu.y,pu.w,pu.h,"rgba(255,220,110,.85)"); }
+    }
+
+    // enemies
+    for(const e of enemies){
+      if(e.hp<=0) continue;
+      rect(e.x,e.y,e.w,e.h,"rgba(220,180,255,.16)");
+      rect(e.x+2,e.y+4,e.w-4,3,"rgba(255,255,255,.10)");
+    }
+
+    // boss + hp
+    if(boss && (boss.hp>0 || boss.dying)){
+      const alpha = boss.dying ? boss.alpha : 1;
+      const used = img.boss && drawSprite(img.boss, 0,0,img.boss.width,img.boss.height, boss.x,boss.y,boss.w,boss.h, alpha);
+      if(!used){
+        ctx.save(); ctx.globalAlpha=alpha;
+        rect(boss.x,boss.y,boss.w,boss.h,"rgba(0,0,0,.35)");
+        rect(boss.x+2,boss.y+2,boss.w-4,boss.h-4,"rgba(255,255,255,.08)");
+        rect(boss.x+4,boss.y+8,boss.w-8,2,lvl.palette.accent+"66");
+        ctx.restore();
+      }
+      if(boss.hp>0){
+        const bw=96,bh=6,bx=(W-bw)/2,by=6;
+        rect(bx-1,by-1,bw+2,bh+2,"rgba(255,255,255,.10)");
+        rect(bx,by,bw,bh,"rgba(0,0,0,.35)");
+        const pct=clamp(boss.hp/boss.hpMax,0,1);
+        rect(bx,by,(bw*pct)|0,bh,lvl.palette.accent+"aa");
+      }
+    }
+
+    // gate (porta animata) — HD TRIMMATA (senza cielo sopra/sotto), centrata e appoggiata a terra
+if(gate){
+  const hasDoor = img.door && img.door.complete && img.door.naturalWidth>0;
+  const framesDoor = 4;
+  const fr = clamp(gate.frame||0, 0, framesDoor-1);
+
+  // glow rituale
+  if(gate.glow>0){
+    const a = gate.glow/24;
+    rect(gate.x-10, gate.y-12, gate.w+20, gate.h+24,
+      lvl.palette.accent + Math.floor(a*40).toString(16).padStart(2,'0'));
+  }
+  if(gate.open){
+    rect(gate.x-6, gate.y-8, gate.w+12, gate.h+16, lvl.palette.accent+"18");
+  }
+
+  if(hasDoor){
+    const fw = (img.door.width / framesDoor) | 0;
+    const fh = img.door.height | 0;
+    const aspect = fw / fh;
+
+    // scala grafica rispetto alla hitbox (hitbox resta 16x32)
+    const scaleH = 2.25; // prova 2.0 / 2.25 / 2.5
+    const dh = gate.h * scaleH;
+    const dw = dh * aspect;
+
+    // centrata sulla hitbox e appoggiata al terreno
+    const dx = gate.x + gate.w/2 - dw/2;
+    const dy = gate.y + gate.h - dh + 1;
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img.door, fr*fw, 0, fw, fh, dx, dy, dw, dh);
+    ctx.restore();
+  } else {
+    // fallback
+    rect(gate.x,gate.y,gate.w,gate.h,"rgba(255,255,255,.10)");
+    rect(gate.x+2,gate.y+4,gate.w-4,gate.h-6,"rgba(0,0,0,.35)");
+    rect(gate.x+3,gate.y+6,gate.w-6,2,lvl.palette.accent+"66");
+  }
+}
+
+// projectiles
+    for(const pr of projectiles){
+      if(pr.from==="p"){
+        const spriteName = pr.kind==="orb" ? "orb" : (pr.kind==="rune" ? "rune" : "beam");
+        const use = img[spriteName] && drawSprite(img[spriteName],0,0,img[spriteName].width,img[spriteName].height, pr.x, pr.y, pr.w, pr.h, 1);
+        if(!use) rect(pr.x,pr.y,pr.w,pr.h,lvl.palette.accent+"cc");
+      } else {
+        rect(pr.x,pr.y,pr.w,pr.h,"rgba(0,0,0,.35)");
+        rect(pr.x+1,pr.y+1,pr.w-2,1,"rgba(255,255,255,.12)");
+      }
+    }
+
+    // particles
+    for(const p of particles){
+      rect(p.x,p.y,2,2,p.c+"88");
+    }
+
+    // hero
+    drawHero(tick);
+
+    // msg
+if(state.msgT > 0){
+  const t = state.msgT;
+  const d = state.msgMax;
+
+  // fade in/out (20% inizio, 20% fine)
+  let alpha = 1;
+  const fade = d * 0.2;
+
+  if (t > d - fade) {
+    alpha = (d - t) / fade;          // fade-in
+  } else if (t < fade) {
+    alpha = tick / fade;                // fade-out
+  }
+
+  alpha = clamp(alpha, 0, 1);
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = "rgba(234,246,255,1)";
+  ctx.font = "11px ui-monospace, Menlo, Consolas, monospace";
+  ctx.textAlign = "center";
+  ctx.fillText(state.msg, W / 2, 22);
+  ctx.restore();
+}
+
+    
+    // Intro overlay (tap to continue)
+    if(state.introActive && state.screen==="play"){
+      state.introAlpha = Math.min(1, state.introAlpha + 0.03);
+      ctx.save();
+      ctx.globalAlpha = state.introAlpha;
+      ctx.fillStyle = "rgba(0,0,0,0.75)";
+      ctx.fillRect(0,0,W,H);
+
+      ctx.textAlign = "center";
+      ctx.fillStyle = "rgba(255,245,225,0.95)";
+      ctx.font = "14px ui-monospace, Menlo, Consolas, monospace";
+      ctx.fillText(state.introText[0], W/2, 48);
+
+      ctx.font = "11px ui-monospace, Menlo, Consolas, monospace";
+      let y = 72;
+      for(let i=1;i<state.introText.length;i++){
+        ctx.fillText(state.introText[i], W/2, y);
+        y += 14;
+      }
+
+      ctx.font = "10px ui-monospace, Menlo, Consolas, monospace";
+      ctx.fillText("PREMI QUALSIASI TASTO PER CONTINUARE", W/2, H-20);
+      ctx.restore();
+    }
+// overlays
+    if(state.introActive && state.screen==="play"){ return; }
+
+    if(state.screen==="title"){
+      rect(0,0,W,H,"rgba(0,0,0,.55)");
+      ctx.fillStyle="rgba(234,246,255,.95)";
+      ctx.textAlign="center";
+      ctx.font="14px ui-monospace, Menlo, Consolas, monospace";
+      ctx.fillText("IL VIAGGIO DELL'EROE", W/2, H/2-6);
+      ctx.font="10px ui-monospace, Menlo, Consolas, monospace";
+      ctx.fillText("Premi X o Z · C cambia energia · M musica", W/2, H/2+14);
+      ctx.fillStyle="rgba(234,246,255,.85)";
+      ctx.fillText("Libera gli Archetipi Luce sconfiggendo le Ombre", W/2, H/2+34);
+    }
+
+if(state.screen === "chapter"){
+  rect(0,0,W,H,"rgba(0,0,0,.72)");
+
+  ctx.textAlign="center";
+  ctx.fillStyle="rgba(255,245,225,0.96)";
+
+  ctx.font="14px ui-monospace, Menlo, Consolas, monospace";
+  ctx.fillText("CAPITOLO", W/2, H/2 - 28);
+
+  ctx.font="16px ui-monospace, Menlo, Consolas, monospace";
+  ctx.fillText(CHAPTERS[state.chapter.id], W/2, H/2 - 2);
+
+  ctx.font="10px ui-monospace, Menlo, Consolas, monospace";
+  ctx.fillStyle="rgba(234,246,255,.90)";
+  ctx.fillText("Premi un tasto per continuare", W/2, H/2 + 24);
+}
+
+    if(state.paused && state.screen==="play"){
+      rect(0,0,W,H,"rgba(0,0,0,.55)");
+      ctx.fillStyle="rgba(234,246,255,.95)";
+      ctx.textAlign="center";
+      ctx.font="14px ui-monospace, Menlo, Consolas, monospace";
+      ctx.fillText("PAUSA", W/2, H/2-6);
+      ctx.font="10px ui-monospace, Menlo, Consolas, monospace";
+      ctx.fillText("Premi P", W/2, H/2+14);
+    }
+
+    if(state.screen==="finale"){
+      rect(0,0,W,H,"rgba(0,0,0,.55)");
+      ctx.fillStyle="rgba(234,246,255,.95)";
+      ctx.textAlign="center";
+      ctx.font="14px ui-monospace, Menlo, Consolas, monospace";
+      ctx.fillText("FINALE", W/2, H/2-24);
+      ctx.font="10px ui-monospace, Menlo, Consolas, monospace";
+      ctx.fillText("Hai terminato il Viaggio dell’Eroe", W/2, H/2-4);
+      ctx.fillText("liberando gli Archetipi di Luce.", W/2, H/2+10);
+      ctx.fillText("L’eroe non è un personaggio fantasy.", W/2, H/2+24);
+      ctx.font="12px ui-monospace, Menlo, Consolas, monospace";
+      ctx.fillText("SEI TU", W/2, H/2+42);
+      ctx.font="10px ui-monospace, Menlo, Consolas, monospace";
+      ctx.fillText("Premi R per ricominciare", W/2, H/2+64);
+    }
+    if(state.screen==="gameover"){
+      rect(0,0,W,H,"rgba(0,0,0,.55)");
+      ctx.fillStyle="rgba(234,246,255,.95)";
+      ctx.textAlign="center";
+      ctx.font="14px ui-monospace, Menlo, Consolas, monospace";
+      ctx.fillText("GAME OVER", W/2, H/2-6);
+      ctx.font="10px ui-monospace, Menlo, Consolas, monospace";
+      ctx.fillText("Premi R", W/2, H/2+14);
+    }
+    // Archetype art overlay
+    drawArchetypeOverlay();
+    // Ritual overlay (sempre sopra a tutto)
+    drawRitual();
+  }
+
+  function frame(now){
+    const dt = Math.min(33, now-last) / 16.67;
+    last = now;
+    if(!state.paused) update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+
+  // ---------------------------
+  // Boot
+  // ---------------------------
+  loadBackgrounds();
+  loadArchetypes();
+  loadAssets();
+  reset(true);
+  updateHUD();
+  requestAnimationFrame(frame);
+
+})();
+
+</script>
+</body>
+</html>
